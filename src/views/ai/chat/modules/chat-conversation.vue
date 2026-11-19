@@ -638,22 +638,38 @@
     }
   }
 
+  /** 当前活跃的 SSE 流控制器：组件卸载或切换会话时中止，避免回调打到已销毁/已替换的状态 */
+  let streamController: AbortController | null = null
+
+  /** 中止当前活跃流（无活跃流时静默） */
+  const abortActiveStream = (): void => {
+    if (streamController) {
+      streamController.abort()
+      streamController = null
+    }
+  }
+
   /** 发起一次流式对话（首次提问或审批续跑共用），返回是否成功 */
   const runStream = async (
-    requester: () => Promise<void>,
+    requester: (signal: AbortSignal) => Promise<void>,
     options: { pendingAssistantId: string }
   ): Promise<boolean> => {
     isStreaming.value = true
+    const controller = new AbortController()
+    streamController = controller
     try {
-      await requester()
-      return true
+      await requester(controller.signal)
+      // 被主动中止的流不算成功，避免触发后续的刷新/通知逻辑
+      return !controller.signal.aborted
     } catch (e: any) {
+      if (controller.signal.aborted) return false
       ElMessage.error(e?.message || '请求失败，请重试')
       const m = messages.value.find((x) => x.id === options.pendingAssistantId)
       if (m) m.streaming = false
       return false
     } finally {
       isStreaming.value = false
+      if (streamController === controller) streamController = null
       scrollToBottom()
     }
   }
@@ -757,7 +773,7 @@
     }
 
     const succeeded = await runStream(
-      () =>
+      (signal) =>
         fetchChatStream(
           {
             prompt: text,
@@ -766,7 +782,8 @@
             model: selectedModel.value || undefined,
             attachment_ids: attachmentIds.length ? attachmentIds : undefined
           },
-          handlers
+          handlers,
+          signal
         ),
       { pendingAssistantId: assistantId }
     )
@@ -806,6 +823,8 @@
     const handlers = bindStreamHandlers(assistantId)
     isStreaming.value = true
 
+    const controller = new AbortController()
+    streamController = controller
     try {
       await fetchChatApprove(
         {
@@ -815,15 +834,19 @@
           agent: selectedAgent.value,
           model: selectedModel.value || undefined
         },
-        handlers
+        handlers,
+        controller.signal
       )
     } catch (e: any) {
-      ElMessage.error(e?.message || '审批请求失败')
-      const m = messages.value.find((x) => x.id === assistantId)
-      if (m) m.streaming = false
-      if (target) target.approvalResolved = undefined
+      if (!controller.signal.aborted) {
+        ElMessage.error(e?.message || '审批请求失败')
+        const m = messages.value.find((x) => x.id === assistantId)
+        if (m) m.streaming = false
+        if (target) target.approvalResolved = undefined
+      }
     } finally {
       isStreaming.value = false
+      if (streamController === controller) streamController = null
       approvingId.value = null
       scrollToBottom()
     }
@@ -838,6 +861,8 @@
   watch(
     () => props.conversationId,
     (newId, oldId) => {
+      // 切换会话立即中止旧会话仍在进行的流，避免回调写入新会话的消息列表
+      abortActiveStream()
       messageText.value = ''
       approvingId.value = null
       pendingImages.value = []
@@ -850,6 +875,11 @@
 
   onMounted(() => {
     loadMeta()
+  })
+
+  onUnmounted(() => {
+    // 组件卸载时中止仍在进行的 SSE 流，防止后续回调操作已销毁的响应式状态
+    abortActiveStream()
   })
 </script>
 

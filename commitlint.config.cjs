@@ -29,7 +29,8 @@ module.exports = {
         'wip' // 对构建过程或辅助工具和库的更改（不影响源文件、测试用例）
       ]
     ],
-    'subject-case': [0] // subject大小写不做校验
+    'subject-case': [0], // subject大小写不做校验
+    'body-max-line-length': [0] // 正文行长度不做校验
   },
 
   prompt: {

@@ -1,5 +1,6 @@
 import { useUserStore } from '@/store/modules/user'
-import request from '@/utils/http'
+import request, { handleUnauthorizedError } from '@/utils/http'
+import { ApiStatus } from '@/utils/http/status'
 
 /** AI 聊天模块 API */
 
@@ -54,7 +55,11 @@ export interface ChatStreamHandlers {
  * 但默认 SSE 协议不直接返回它，所以前端在新对话首轮后需要从会话列表刷新或后端补充。
  * 这里通过解析 stream_end 之后的事件做兜底。
  */
-async function consumeSSE(response: Response, handlers: ChatStreamHandlers): Promise<void> {
+async function consumeSSE(
+  response: Response,
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
+): Promise<void> {
   if (!response.ok || !response.body) {
     let msg = `请求失败 (${response.status})`
     try {
@@ -62,6 +67,15 @@ async function consumeSSE(response: Response, handlers: ChatStreamHandlers): Pro
       msg = errBody?.message || msg
     } catch {
       // ignore
+    }
+    // SSE 走原生 fetch，绕过 axios 拦截器，401 需在此手动触发统一登出流程
+    if (response.status === ApiStatus.unauthorized) {
+      try {
+        handleUnauthorizedError(msg)
+      } catch {
+        // 该函数始终抛错以中断调用链，此处流已终止，吞掉即可
+      }
+      return
     }
     handlers.onError?.(msg)
     return
@@ -130,6 +144,8 @@ async function consumeSSE(response: Response, handlers: ChatStreamHandlers): Pro
     // 处理缓冲区剩余
     if (buffer.trim()) processLine(buffer.trim())
   } catch (e: any) {
+    // 主动中止（组件卸载、切换会话等）不属于错误，静默返回
+    if (signal?.aborted || e?.name === 'AbortError') return
     handlers.onError?.(e?.message || '流读取失败')
   } finally {
     reader.releaseLock()
@@ -143,10 +159,14 @@ function authHeaders(): Record<string, string> {
 
 /**
  * 发送消息（SSE 流式）
+ *
+ * @param signal 可选的中止信号，调用方（组件）应在卸载或切换会话时中止，
+ *               避免流继续回调已销毁的组件状态
  */
 export async function fetchChatStream(
   data: Api.Chat.SendParams,
-  handlers: ChatStreamHandlers
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
 ): Promise<void> {
   const { VITE_API_URL } = import.meta.env
   const baseUrl = (VITE_API_URL || '/').replace(/\/$/, '')
@@ -157,17 +177,21 @@ export async function fetchChatStream(
       Accept: 'text/event-stream',
       ...authHeaders()
     },
-    body: JSON.stringify(data)
+    body: JSON.stringify(data),
+    signal
   })
-  await consumeSSE(response, handlers)
+  await consumeSSE(response, handlers, signal)
 }
 
 /**
  * 审批工具调用并继续流式对话
+ *
+ * @param signal 可选的中止信号，同 fetchChatStream
  */
 export async function fetchChatApprove(
   data: Api.Chat.ApproveParams,
-  handlers: ChatStreamHandlers
+  handlers: ChatStreamHandlers,
+  signal?: AbortSignal
 ): Promise<void> {
   const { VITE_API_URL } = import.meta.env
   const baseUrl = (VITE_API_URL || '/').replace(/\/$/, '')
@@ -178,9 +202,10 @@ export async function fetchChatApprove(
       Accept: 'text/event-stream',
       ...authHeaders()
     },
-    body: JSON.stringify(data)
+    body: JSON.stringify(data),
+    signal
   })
-  await consumeSSE(response, handlers)
+  await consumeSSE(response, handlers, signal)
 }
 
 /** 获取会话列表（分页） */

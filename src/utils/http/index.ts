@@ -36,7 +36,7 @@ export const AI_REQUEST_TIMEOUT = 240000
 /** AI 绘图类接口超时时间（图片生成耗时更长） */
 export const AI_IMAGE_REQUEST_TIMEOUT = 240000
 const LOGOUT_DELAY = 500
-const MAX_RETRIES = 0
+const MAX_RETRIES = 3
 const RETRY_DELAY = 1000
 const UNAUTHORIZED_DEBOUNCE_TIME = 3000
 
@@ -119,8 +119,13 @@ function createHttpError(message: string, code: number) {
   return new HttpError(message, code)
 }
 
-/** 处理401错误（带防抖） */
-function handleUnauthorizedError(message?: string): never {
+/**
+ * 处理401错误（带防抖）
+ *
+ * 供绕过 axios 拦截器的请求（如 SSE fetch 流式接口）复用，确保登录失效时
+ * 触发同样的登出流程。该函数始终抛出错误以中断调用链，调用方需自行捕获。
+ */
+export function handleUnauthorizedError(message?: string): never {
   const error = createHttpError(message || $t('httpMsg.unauthorized'), ApiStatus.unauthorized)
 
   if (!isUnauthorizedErrorShown) {
